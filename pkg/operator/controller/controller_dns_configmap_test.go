@@ -1211,6 +1211,66 @@ func TestDesiredDNSConfigmapDNSNameResolverEnabled(t *testing.T) {
 	}
 }
 
+func Test_dedupeServerZones(t *testing.T) {
+	server := func(name string, zones ...string) operatorv1.Server {
+		return operatorv1.Server{Name: name, Zones: zones}
+	}
+	testCases := []struct {
+		name     string
+		servers  []operatorv1.Server
+		expected []operatorv1.Server
+	}{
+		{
+			name:     "no duplicates is unchanged",
+			servers:  []operatorv1.Server{server("a", "foo.com", "bar.com")},
+			expected: []operatorv1.Server{server("a", "foo.com", "bar.com")},
+		},
+		{
+			name:     "exact duplicate within a server",
+			servers:  []operatorv1.Server{server("a", "foo.com", "foo.com")},
+			expected: []operatorv1.Server{server("a", "foo.com")},
+		},
+		{
+			name:     "case and trailing dot variants within a server",
+			servers:  []operatorv1.Server{server("a", "foo.com", "FOO.com", "foo.com.")},
+			expected: []operatorv1.Server{server("a", "foo.com")},
+		},
+		{
+			name:     "duplicate across servers keeps the first",
+			servers:  []operatorv1.Server{server("a", "foo.com"), server("b", "foo.com", "bar.com")},
+			expected: []operatorv1.Server{server("a", "foo.com"), server("b", "bar.com")},
+		},
+		{
+			name:     "server losing all zones is dropped",
+			servers:  []operatorv1.Server{server("a", "foo.com"), server("b", "FOO.com.")},
+			expected: []operatorv1.Server{server("a", "foo.com")},
+		},
+		{
+			name:     "no servers",
+			servers:  nil,
+			expected: []operatorv1.Server{},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var original []operatorv1.Server
+			if tc.servers != nil {
+				original = make([]operatorv1.Server, len(tc.servers))
+				for i := range tc.servers {
+					tc.servers[i].DeepCopyInto(&original[i])
+				}
+			}
+			got := dedupeServerZones(tc.servers)
+			if diff := cmp.Diff(tc.expected, got); diff != "" {
+				t.Errorf("unexpected servers:\n%s", diff)
+			}
+			if diff := cmp.Diff(original, tc.servers); diff != "" {
+				t.Errorf("input was mutated:\n%s", diff)
+			}
+		})
+	}
+}
+
 // mustLoadTestFile looks in the default directory of ./testdata for a file matching the name argument
 // and returns the file contents as a string.
 func mustLoadTestFile(t *testing.T, name string) string {

@@ -220,7 +220,7 @@ func desiredDNSConfigMap(dns *operatorv1.DNS, clusterDomain string, caBundleRevi
 		DNSNameResolverNamespaces []string
 	}{
 		ClusterDomain:             clusterDomain,
-		Servers:                   dns.Spec.Servers,
+		Servers:                   dedupeServerZones(dns.Spec.Servers),
 		UpstreamResolvers:         upstreamResolvers,
 		PolicyStr:                 coreDNSPolicy,
 		LogLevel:                  coreDNSLogLevel(dns),
@@ -412,6 +412,39 @@ func coreDNSCache(dns *operatorv1.DNS) (positiveTTL, negativeTTL uint32) {
 	}
 
 	return positiveTTL, negativeTTL
+}
+
+// dedupeServerZones drops zones that CoreDNS would treat as the same zone.
+// CoreDNS matches zones case-insensitively and ignores a trailing dot, and it
+// refuses to start when one zone is served twice, so a repeat anywhere in
+// spec.servers makes the whole Corefile unloadable. API validation rejects
+// exact duplicates within a server, but objects created before that validation,
+// zones differing only in case or trailing dot, and the same zone claimed by
+// two different servers all still reach here.
+func dedupeServerZones(servers []operatorv1.Server) []operatorv1.Server {
+	seen := map[string]struct{}{}
+	deduped := make([]operatorv1.Server, 0, len(servers))
+	for _, server := range servers {
+		zones := make([]string, 0, len(server.Zones))
+		for _, zone := range server.Zones {
+			key := strings.ToLower(strings.TrimSuffix(zone, "."))
+			if _, ok := seen[key]; ok {
+				logrus.Warningf("dropping duplicate zone %q from DNS server %q; CoreDNS cannot serve the same zone twice", zone, server.Name)
+				continue
+			}
+			seen[key] = struct{}{}
+			zones = append(zones, zone)
+		}
+		// A server left with no zones would render a block with no zone
+		// labels, which CoreDNS rejects.
+		if len(zones) == 0 {
+			logrus.Warningf("dropping DNS server %q; all of its zones are served by an earlier server", server.Name)
+			continue
+		}
+		server.Zones = zones
+		deduped = append(deduped, server)
+	}
+	return deduped
 }
 
 func contains(upstreams []operatorv1.Upstream, upstream operatorv1.Upstream) bool {
